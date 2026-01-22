@@ -1,8 +1,10 @@
 from PyQt6.QtCore import QThread, pyqtSignal
+from PyQt6.QtGui import QPixmap
+import requests
 
 class DownloadWorker(QThread):
-    progress = pyqtSignal(str) # For status updates like "Downloading: 45%" or "Converting..."
-    finished = pyqtSignal(dict) # Returns dict with title, filepath etc
+    progress = pyqtSignal(str) 
+    finished = pyqtSignal(dict) 
     error = pyqtSignal(str)
 
     def __init__(self, service, url, format_type):
@@ -40,3 +42,39 @@ class SearchWorker(QThread):
             self.results_ready.emit(results)
         except Exception as e:
             self.error.emit(str(e))
+
+class InfoWorker(QThread):
+    info_ready = pyqtSignal(dict)
+    error = pyqtSignal(str)
+
+    def __init__(self, service, url):
+        super().__init__()
+        self.service = service
+        self.url = url
+
+    def run(self):
+        try:
+            info = self.service.get_video_info(self.url)
+            if info:
+                self.info_ready.emit(info)
+            else:
+                self.error.emit("Não foi possível obter informações do vídeo.")
+        except Exception as e:
+            self.error.emit(str(e))
+
+class ImageWorker(QThread):
+    image_ready = pyqtSignal(QPixmap, str) # pixmap, url_key
+
+    def __init__(self, url, key):
+        super().__init__()
+        self.url = url
+        self.key = key
+
+    def run(self):
+        try:
+            data = requests.get(self.url).content
+            pixmap = QPixmap()
+            pixmap.loadFromData(data)
+            self.image_ready.emit(pixmap, self.key)
+        except:
+            pass

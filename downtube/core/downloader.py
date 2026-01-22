@@ -1,5 +1,6 @@
 import yt_dlp
 import os
+import requests
 
 class YouTubeService:
     def __init__(self, download_path):
@@ -23,8 +24,9 @@ class YouTubeService:
                 return {
                     'title': info.get('title', 'Unknown'),
                     'thumbnail': info.get('thumbnail'),
+                    'description': info.get('description', 'No description'),
                     'duration': info.get('duration'),
-                    'formats': info.get('formats', []) # Raw formats if needed, but we might just use predefined selectors
+                    'formats': info.get('formats', []) 
                 }
         except Exception as e:
             print(f"Error fetching info: {e}")
@@ -49,7 +51,8 @@ class YouTubeService:
                         results.append({
                             'title': entry.get('title'),
                             'url': entry.get('url'),
-                            'id': entry.get('id')
+                            'id': entry.get('id'),
+                            'thumbnail': entry.get('thumbnails')[0]['url'] if entry.get('thumbnails') else None
                         })
                 return results
         except Exception as e:

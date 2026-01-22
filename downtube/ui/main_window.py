@@ -2,15 +2,16 @@ from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, 
     QLabel, QLineEdit, QPushButton, QComboBox, 
     QTabWidget, QTableWidget, QTableWidgetItem, QMessageBox,
-    QProgressBar, QHeaderView, QAbstractItemView, QFileDialog
+    QProgressBar, QHeaderView, QAbstractItemView, QFileDialog,
+    QListWidget, QListWidgetItem
 )
 from PyQt6.QtCore import Qt, QSize, QSettings
-from PyQt6.QtGui import QFont, QIcon
-import os
-import sys
+from PyQt6.QtGui import QFont, QIcon, QPixmap
 
 # Relative import or package import
-from downtube.ui.worker import DownloadWorker, SearchWorker
+from downtube.ui.worker import DownloadWorker, SearchWorker, InfoWorker, ImageWorker
+from downtube.ui.preview_dialog import PreviewDialog
+import os 
 
 class MainWindow(QMainWindow):
     def __init__(self, download_service, db_manager):
@@ -20,7 +21,7 @@ class MainWindow(QMainWindow):
         self.settings = QSettings("Downtube", "DowntubeApp")
         
         self.setWindowTitle("Downtube")
-        self.setMinimumSize(850, 650)
+        self.setMinimumSize(900, 700)
         
         # Load Settings
         self.load_settings()
@@ -45,6 +46,8 @@ class MainWindow(QMainWindow):
 
         # Apply Styles
         self.apply_styles()
+
+        self.current_preview_pixmap = None
 
     def load_settings(self):
         # Default to ~/downtube if not set
@@ -98,7 +101,7 @@ class MainWindow(QMainWindow):
     def setup_download_tab(self):
         self.download_tab = QWidget()
         layout = QVBoxLayout(self.download_tab)
-        layout.setSpacing(20)
+        layout.setSpacing(15)
         layout.setContentsMargins(30, 30, 30, 30)
 
         # Instruction
@@ -119,12 +122,13 @@ class MainWindow(QMainWindow):
         
         layout.addLayout(input_layout)
 
-        # Search Results
-        self.results_combo = QComboBox()
-        self.results_combo.setPlaceholderText("Selecione um vídeo da pesquisa...")
-        self.results_combo.hide()
-        self.results_combo.currentIndexChanged.connect(self.on_search_result_selected)
-        layout.addWidget(self.results_combo)
+        # Search Results List
+        self.results_list = QListWidget()
+        self.results_list.setSpacing(5)
+        self.results_list.hide()
+        self.results_list.itemClicked.connect(self.on_list_item_clicked)
+        self.results_list.setMaximumHeight(200)
+        layout.addWidget(self.results_list)
 
         # Format
         format_label = QLabel("2. Escolha o formato:")
@@ -140,9 +144,9 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.format_combo)
 
         # Download Button
-        self.download_btn = QPushButton("BAIXAR AGORA")
+        self.download_btn = QPushButton("PRÉ-VISUALIZAR E BAIXAR")
         self.download_btn.setMinimumHeight(60)
-        self.download_btn.clicked.connect(self.start_download)
+        self.download_btn.clicked.connect(self.prepare_download)
         layout.addWidget(self.download_btn)
 
         # Status & Progress
@@ -207,6 +211,9 @@ class MainWindow(QMainWindow):
             QTableWidget {
                 font-size: 14px;
             }
+            QListWidget {
+                font-size: 14px;
+            }
         """)
 
     def perform_search(self):
@@ -215,11 +222,12 @@ class MainWindow(QMainWindow):
             return
 
         if "youtube.com" in query or "youtu.be" in query:
-             self.status_label.setText("Link detectado. Pode clicar em Baixar.")
-             self.results_combo.hide()
+             self.status_label.setText("Link detectado.")
+             self.results_list.hide()
         else:
             self.status_label.setText("Pesquisando...")
             self.search_btn.setEnabled(False)
+            self.results_list.clear() # Clear previous
             self.worker = SearchWorker(self.service, query)
             self.worker.results_ready.connect(self.on_search_results)
             self.worker.error.connect(self.on_error)
@@ -228,22 +236,47 @@ class MainWindow(QMainWindow):
     def on_search_results(self, results):
         self.search_btn.setEnabled(True)
         self.status_label.setText(f"Encontrados {len(results)} resultados.")
-        self.results_combo.clear()
-        self.results_combo.addItem("Selecione um vídeo...", None)
-        for res in results:
-            self.results_combo.addItem(res['title'], res['url'])
         
-        if results:
-            self.results_combo.show()
-            self.results_combo.showPopup()
-        else:
+        self.results_list.clear()
+        
+        if not results:
              QMessageBox.information(self, "Pesquisa", "Nenhum vídeo encontrado.")
+             self.results_list.hide()
+             return
 
-    def on_search_result_selected(self, index):
-        url = self.results_combo.currentData()
-        if url:
-            self.url_input.setText(url)
-            self.status_label.setText("Vídeo selecionado.")
+        self.results_list.show()
+        
+        # Load items
+        for i, res in enumerate(results):
+            item = QListWidgetItem(f"{res['title']}")
+            item.setData(Qt.ItemDataRole.UserRole, res['url'])
+            self.results_list.addItem(item)
+            
+            # Fetch image async
+            if res.get('thumbnail'):
+                img_worker = ImageWorker(res['thumbnail'], str(i))
+                img_worker.image_ready.connect(self.on_thumbnail_ready)
+                # Keep reference to avoid GC? QThread handles self but we might need to be careful
+                # Ideally, manage a pool or list of workers if many
+                # For simplicity here, we trigger them. PyQt allows cleanup.
+                # But to keep reference:
+                setattr(self, f"img_worker_{i}", img_worker) 
+                img_worker.start()
+
+    def on_thumbnail_ready(self, pixmap, idx_str):
+        idx = int(idx_str)
+        if idx < self.results_list.count():
+            item = self.results_list.item(idx)
+            # Resize icon
+            icon = QIcon(pixmap)
+            item.setIcon(icon)
+            # Force refresh?
+            # self.results_list.update()
+
+    def on_list_item_clicked(self, item):
+        url = item.data(Qt.ItemDataRole.UserRole)
+        self.url_input.setText(url)
+        self.status_label.setText("Vídeo selecionado.")
 
     def get_format_key(self):
         txt = self.format_combo.currentText()
@@ -254,16 +287,52 @@ class MainWindow(QMainWindow):
         else:
             return "video_best"
 
-    def start_download(self):
+    def prepare_download(self):
         url = self.url_input.text().strip()
         if not url:
             QMessageBox.warning(self, "Aviso", "Por favor, insira um link ou pesquise algo.")
             return
 
+        self.download_btn.setEnabled(False)
+        self.status_label.setText("Obtendo informações...")
+        self.progress_bar.setValue(0)
+
+        # Get detailed info for preview
+        self.info_worker = InfoWorker(self.service, url)
+        self.info_worker.info_ready.connect(self.show_preview)
+        self.info_worker.error.connect(self.on_error)
+        self.info_worker.start()
+
+    def show_preview(self, info):
+        self.download_btn.setEnabled(True) # Re-enable in case user cancels
+        self.status_label.setText("Aguardando confirmação...")
+        
+        # Pre-fetch image for dialog if possible (or just pass url and let dialog handle? Dialog needs to be modal)
+        # We can re-use ImageWorker if we want, or request synchronous since we are about to show dialog
+        # But to be smooth, let's just requests it here inside, main thread blocking is minor for 1 image or do async?
+        # Let's do async but wait? Or just simple for now:
+        pixmap = None
+        if info.get('thumbnail'):
+             try:
+                 import requests
+                 data = requests.get(info['thumbnail']).content
+                 pixmap = QPixmap()
+                 pixmap.loadFromData(data)
+             except:
+                 pass
+
+        dlg = PreviewDialog(self, info, pixmap)
+        if dlg.exec():
+            self.start_download(info['title'])
+        else:
+            self.status_label.setText("Download cancelado.")
+
+    def start_download(self, title):
+        url = self.url_input.text().strip()
         fmt = self.get_format_key()
         
         self.download_btn.setEnabled(False)
-        self.status_label.setText("Iniciando download...")
+        self.status_label.setText(f"Baixando: {title}")
         self.progress_bar.setValue(0)
         
         self.worker = DownloadWorker(self.service, url, fmt)
@@ -295,7 +364,7 @@ class MainWindow(QMainWindow):
         )
         self.load_history()
         self.url_input.clear()
-        self.results_combo.hide()
+        self.results_list.hide()
 
     def on_error(self, err_msg):
         self.download_btn.setEnabled(True)
